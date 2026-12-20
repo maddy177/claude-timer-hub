@@ -1,0 +1,9 @@
+{
+  "chrome_path": "C:/Program Files/Google/Chrome/Application/chrome.exe",
+  "accounts": [
+    { "name": "Account 1", "profile": "Default",   "url": "https://claude.ai" },
+    { "name": "Account 2", "profile": "Profile 1", "url": "https://claude.ai" },
+    { "name": "Account 3", "profile": "Profile 2", "url": "https://claude.ai" },
+    { "name": "Account 4", "profile": "Profile 3", "url": "https://claude.ai" }
+  ]
+}
