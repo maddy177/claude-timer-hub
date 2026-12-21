@@ -1,10 +1,21 @@
 import json
 import tkinter as tk
+import winsound
 from datetime import datetime, timedelta
-from tkinter import messagebox
+from tkinter import messagebox, simpledialog
 
 from launch import load_config, launch_account
 from state import load_state, save_state
+from timeparse import parse_ready_time
+
+EDIT_PROMPT = (
+    "When will it be ready?\n\n"
+    "  2h 30m    (from now)\n"
+    "  90m       (from now)\n"
+    "  3:30pm    (clock time)\n"
+    "  15:30     (24-hour clock)\n"
+    "  clear     (mark as ready)"
+)
 
 
 def open_account(chrome_path, account):
@@ -17,11 +28,11 @@ def open_account(chrome_path, account):
         )
 
 
-def mark_limit_hit(state, profile, hours):
-    now = datetime.now()
+def set_timer(state, profile, hit_at, ready_at):
     state[profile] = {
-        "hit_at": now.isoformat(),
-        "ready_at": (now + timedelta(hours=hours)).isoformat(),
+        "hit_at": hit_at.isoformat(),
+        "ready_at": ready_at.isoformat(),
+        "notified": False,
     }
     save_state(state)
 
@@ -31,21 +42,29 @@ def format_status(entry):
         return "Ready ✅"
 
     ready_at = datetime.fromisoformat(entry["ready_at"])
-    remaining = ready_at - datetime.now()
-    total_seconds = int(remaining.total_seconds())
+    total_seconds = int((ready_at - datetime.now()).total_seconds())
 
     if total_seconds <= 0:
         return "Ready ✅"
 
     hours, rest = divmod(total_seconds, 3600)
     minutes, seconds = divmod(rest, 60)
-    return f"Ready in {hours}h {minutes:02d}m {seconds:02d}s"
+    return f"Ready in {hours}h {minutes:02d}m {seconds:02d}s\n(at {ready_at:%I:%M %p})"
+
+
+def notify(root, name):
+    winsound.MessageBeep()
+    root.deiconify()
+    root.lift()
+    root.attributes("-topmost", True)
+    messagebox.showinfo("Claude is ready", f"{name} is ready to continue!", parent=root)
+    root.attributes("-topmost", False)
 
 
 def main():
     root = tk.Tk()
     root.title("Claude Timer Hub")
-    root.geometry("460x340")
+    root.geometry("560x340")
     root.resizable(False, False)
 
     try:
@@ -77,12 +96,53 @@ def main():
             text = format_status(state.get(profile))
             status_labels[profile].config(text=text)
 
+    def check_ready():
+        for account in accounts:
+            profile = account["profile"]
+            entry = state.get(profile)
+            if entry is None or entry.get("notified"):
+                continue
+            if datetime.fromisoformat(entry["ready_at"]) <= datetime.now():
+                entry["notified"] = True
+                save_state(state)
+                notify(root, account["name"])
+
     def tick():
         update_labels()
         root.after(1000, tick)
+        check_ready()
 
     def on_limit_hit(profile):
-        mark_limit_hit(state, profile, limit_hours)
+        now = datetime.now()
+        set_timer(state, profile, now, now + timedelta(hours=limit_hours))
+        update_labels()
+
+    def on_edit(profile):
+        text = simpledialog.askstring("Edit timer", EDIT_PROMPT, parent=root)
+        if text is None:
+            return
+
+        if text.strip().lower() in ("clear", "ready"):
+            state.pop(profile, None)
+            save_state(state)
+            update_labels()
+            return
+
+        ready_at = parse_ready_time(text)
+        if ready_at is None:
+            messagebox.showerror(
+                "Couldn't understand that",
+                f"'{text}' isn't a format I know.\n\n{EDIT_PROMPT}",
+                parent=root,
+            )
+            return
+
+        previous = state.get(profile)
+        if previous:
+            hit_at = datetime.fromisoformat(previous["hit_at"])
+        else:
+            hit_at = datetime.now()
+        set_timer(state, profile, hit_at, ready_at)
         update_labels()
 
     for account in accounts:
@@ -101,7 +161,7 @@ def main():
         )
         open_button.pack(side="left")
 
-        status_label = tk.Label(row, text="", font=("Segoe UI", 10), width=20)
+        status_label = tk.Label(row, text="", font=("Segoe UI", 10), width=22)
         status_label.pack(side="left", padx=8)
         status_labels[profile] = status_label
 
@@ -111,6 +171,13 @@ def main():
             command=lambda p=profile: on_limit_hit(p),
         )
         limit_button.pack(side="right")
+
+        edit_button = tk.Button(
+            row,
+            text="Edit",
+            command=lambda p=profile: on_edit(p),
+        )
+        edit_button.pack(side="right", padx=4)
 
     tick()
     root.mainloop()
