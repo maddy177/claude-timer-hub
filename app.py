@@ -1,4 +1,7 @@
 import json
+import queue
+import socket
+import sys
 import tkinter as tk
 import winsound
 from datetime import datetime, timedelta
@@ -7,7 +10,9 @@ from tkinter import messagebox, simpledialog
 from launch import load_config, launch_account
 from state import load_state, save_state
 from timeparse import parse_ready_time
+from tray import start_tray
 
+LOCK_PORT = 47653
 EDIT_PROMPT = (
     "When will it be ready?\n\n"
     "  2h 30m    (from now)\n"
@@ -16,6 +21,15 @@ EDIT_PROMPT = (
     "  15:30     (24-hour clock)\n"
     "  clear     (mark as ready)"
 )
+
+
+def acquire_lock():
+    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    try:
+        sock.bind(("127.0.0.1", LOCK_PORT))
+    except OSError:
+        return None
+    return sock
 
 
 def open_account(chrome_path, account):
@@ -62,6 +76,18 @@ def notify(root, name):
 
 
 def main():
+    lock = acquire_lock()
+    if lock is None:
+        hidden = tk.Tk()
+        hidden.withdraw()
+        messagebox.showinfo(
+            "Already running",
+            "Claude Timer Hub is already running.\nLook for its icon near the clock "
+            "(you may need to click the ^ arrow).",
+        )
+        hidden.destroy()
+        return
+
     root = tk.Tk()
     root.title("Claude Timer Hub")
     root.geometry("560x340")
@@ -72,7 +98,8 @@ def main():
     except FileNotFoundError:
         messagebox.showerror(
             "Config missing",
-            "config.json not found.\nCopy config.example.json to config.json and edit it.",
+            "config.json not found next to the app.\n"
+            "Copy config.example.json to config.json and edit it.",
         )
         root.destroy()
         return
@@ -89,6 +116,29 @@ def main():
     accounts = config["accounts"]
     state = load_state()
     status_labels = {}
+    commands = queue.Queue()
+    tray_icon = start_tray(commands)
+
+    def show_window():
+        root.deiconify()
+        root.lift()
+        root.focus_force()
+
+    def quit_app():
+        tray_icon.stop()
+        root.destroy()
+
+    def process_commands():
+        while True:
+            try:
+                command = commands.get_nowait()
+            except queue.Empty:
+                break
+            if command == "show":
+                show_window()
+            elif command == "quit":
+                quit_app()
+                break
 
     def update_labels():
         for account in accounts:
@@ -111,6 +161,7 @@ def main():
         update_labels()
         root.after(1000, tick)
         check_ready()
+        process_commands()
 
     def on_limit_hit(profile):
         now = datetime.now()
@@ -178,6 +229,10 @@ def main():
             command=lambda p=profile: on_edit(p),
         )
         edit_button.pack(side="right", padx=4)
+
+    root.protocol("WM_DELETE_WINDOW", root.withdraw)
+    if "--minimized" in sys.argv:
+        root.withdraw()
 
     tick()
     root.mainloop()

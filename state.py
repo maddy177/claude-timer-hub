@@ -1,7 +1,8 @@
 import json
 from pathlib import Path
+from paths import APP_DIR
 
-STATE_FILE = Path("state.json")
+STATE_FILE = APP_DIR / "state.json"
 
 
 def load_state():
