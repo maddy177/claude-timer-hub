@@ -1,20 +1,27 @@
 import ctypes
+import os
 import sys
+import threading
+import time
 from ctypes import wintypes
 from pathlib import Path
 
 import mss
 from PIL import Image, ImageFilter
-from PySide6.QtCore import Property, QObject, QTimer, QUrl, Signal
+from PySide6.QtCore import Property, QObject, QUrl, Signal, Slot
 from PySide6.QtGui import QFont, QGuiApplication, QImage
 from PySide6.QtQml import QQmlApplicationEngine
 from PySide6.QtQuick import QQuickImageProvider
+
+import storage
+from account_model import AccountModel, UiSettings
 
 HERE = Path(__file__).resolve().parent
 
 BLUR_RADIUS = 3
 DOWNSCALE = 4
-FPS = 120
+FPS = 60
+PAD = 80
 WDA_EXCLUDEFROMCAPTURE = 0x11
 
 user32 = ctypes.windll.user32
@@ -34,55 +41,87 @@ class GlassProvider(QQuickImageProvider):
 
 class GlassBridge(QObject):
     frameChanged = Signal()
+    frameReady = Signal(QImage, int, int, int, int)
 
-    def __init__(self):
+    def __init__(self, provider):
         super().__init__()
+        self._provider = provider
         self._frame = 0
+        self._cap = (0, 0, 1, 1)
+        self.pending = False
+        self.frameReady.connect(self.apply)
 
     @Property(int, notify=frameChanged)
     def frame(self):
         return self._frame
 
-    def bump(self):
+    @Property(int, notify=frameChanged)
+    def capX(self):
+        return self._cap[0]
+
+    @Property(int, notify=frameChanged)
+    def capY(self):
+        return self._cap[1]
+
+    @Property(int, notify=frameChanged)
+    def capW(self):
+        return self._cap[2]
+
+    @Property(int, notify=frameChanged)
+    def capH(self):
+        return self._cap[3]
+
+    @Slot(QImage, int, int, int, int)
+    def apply(self, image, left, top, width, height):
+        self._provider.image = image
+        self._cap = (left, top, width, height)
         self._frame += 1
+        self.pending = False
         self.frameChanged.emit()
 
 
-class Glass:
-    def __init__(self, window, provider, bridge):
-        self.window = window
-        self.provider = provider
+class GlassWorker(threading.Thread):
+    def __init__(self, hwnd, bridge):
+        super().__init__(daemon=True)
+        self.hwnd = hwnd
         self.bridge = bridge
-        self.hwnd = int(window.winId())
-        self.sct = mss.mss()
+        self.stop_event = threading.Event()
         self.last_signature = None
 
-        ok = user32.SetWindowDisplayAffinity(self.hwnd, WDA_EXCLUDEFROMCAPTURE)
-        if not ok:
-            print("Could not exclude the widget from screen capture (needs Windows 10 2004+).")
-            print("Live glass is disabled to avoid a mirror effect.")
-            return
+    def run(self):
+        interval = 1.0 / FPS
+        with mss.MSS() as sct:
+            while not self.stop_event.is_set():
+                started = time.perf_counter()
+                try:
+                    self.capture_once(sct)
+                except Exception as error:
+                    print("glass capture error:", error)
+                    self.stop_event.wait(0.5)
+                spent = time.perf_counter() - started
+                self.stop_event.wait(max(0.0, interval - spent))
 
-        self.timer = QTimer()
-        self.timer.setInterval(1000 // FPS)
-        self.timer.timeout.connect(self.update)
-        self.timer.start()
-
-    def update(self):
-        if not self.window.isVisible():
+    def capture_once(self, sct):
+        if self.bridge.pending:
             return
 
         rect = wintypes.RECT()
         if not user32.GetWindowRect(self.hwnd, ctypes.byref(rect)):
             return
-        width = rect.right - rect.left
-        height = rect.bottom - rect.top
+        if rect.left < -30000:
+            return
+
+        screen = sct.monitors[0]
+        left = max(rect.left - PAD, screen["left"])
+        top = max(rect.top - PAD, screen["top"])
+        right = min(rect.right + PAD, screen["left"] + screen["width"])
+        bottom = min(rect.bottom + PAD, screen["top"] + screen["height"])
+        width = right - left
+        height = bottom - top
         if width <= 0 or height <= 0:
             return
 
-        shot = self.sct.grab(
-            {"left": rect.left, "top": rect.top, "width": width, "height": height}
-        )
+        shot = sct.grab({"left": left, "top": top, "width": width, "height": height})
         image = Image.frombytes("RGB", shot.size, shot.bgra, "raw", "BGRX")
         small = image.reduce(DOWNSCALE)
 
@@ -97,8 +136,8 @@ class Glass:
             blurred.tobytes(), blur_w, blur_h, blur_w * 3, QImage.Format.Format_RGB888
         ).copy()
 
-        self.provider.image = qimage
-        self.bridge.bump()
+        self.bridge.pending = True
+        self.bridge.frameReady.emit(qimage, left, top, width, height)
 
 
 def main():
@@ -108,18 +147,37 @@ def main():
     font.setFamilies(["Segoe UI Variable Text", "Segoe UI"])
     app.setFont(font)
 
+    storage.migrate_legacy()
+
     engine = QQmlApplicationEngine()
     provider = GlassProvider()
-    bridge = GlassBridge()
+    bridge = GlassBridge(provider)
     engine.addImageProvider("glass", provider)
     engine.rootContext().setContextProperty("glassFeed", bridge)
+
+    account_model = AccountModel()
+    ui_settings = UiSettings()
+    engine.rootContext().setContextProperty("accountModel", account_model)
+    engine.rootContext().setContextProperty("uiSettings", ui_settings)
+
     engine.load(QUrl.fromLocalFile(str(HERE / "Main.qml")))
 
     roots = engine.rootObjects()
     if not roots:
         sys.exit(1)
 
-    glass = Glass(roots[0], provider, bridge)
+    if os.environ.get("GLASS_OFF") == "1":
+        print("Glass capture disabled (GLASS_OFF=1).")
+    else:
+        hwnd = int(roots[0].winId())
+        if user32.SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE):
+            worker = GlassWorker(hwnd, bridge)
+            worker.start()
+            app.aboutToQuit.connect(worker.stop_event.set)
+        else:
+            print("Could not exclude the widget from screen capture (needs Windows 10 2004+).")
+            print("Live glass is disabled to avoid a mirror effect.")
+
     sys.exit(app.exec())
 
 
