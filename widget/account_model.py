@@ -1,8 +1,10 @@
+import re
 import subprocess
 import sys
 import winsound
 from datetime import datetime, timedelta
 from pathlib import Path
+from urllib.parse import urlparse
 
 from PySide6.QtCore import (
     Property,
@@ -24,6 +26,9 @@ if str(ROOT) not in sys.path:
 from timeparse import parse_ready_time  # noqa: E402
 
 PALETTE = ["#FF8A65", "#4DD0C4", "#FFC857", "#8AB4FF", "#C792EA"]
+DEFAULT_URL = "https://claude.ai"
+PROFILE_PATTERN = re.compile(r"[A-Za-z0-9 _.\-]+")
+COLOR_PATTERN = re.compile(r"#[0-9A-Fa-f]{6}")
 
 _BASE = int(Qt.ItemDataRole.UserRole)
 NAME_ROLE = _BASE + 1
@@ -32,6 +37,7 @@ STATUS_ROLE = _BASE + 3
 PROGRESS_ROLE = _BASE + 4
 READY_ROLE = _BASE + 5
 ACCENT_ROLE = _BASE + 6
+ALL_ROLES = [NAME_ROLE, INITIAL_ROLE, STATUS_ROLE, PROGRESS_ROLE, READY_ROLE, ACCENT_ROLE]
 
 
 def _compact(seconds):
@@ -57,7 +63,11 @@ class AccountModel(QAbstractListModel):
     def __init__(self):
         super().__init__()
         self._config = storage.read_json(storage.CONFIG_FILE, {})
-        self._accounts = list(self._config.get("accounts", []))
+        if not isinstance(self._config, dict):
+            self._config = {}
+        self._accounts = [a for a in self._config.get("accounts", []) if isinstance(a, dict)]
+        for i, account in enumerate(self._accounts):
+            account.setdefault("color", PALETTE[i % len(PALETTE)])
         self._limit_hours = self._config.get("limit_hours", 5)
         self._state = storage.read_json(storage.STATE_FILE, {})
         self._summary_label = ""
@@ -115,7 +125,11 @@ class AccountModel(QAbstractListModel):
     def summaryValue(self):
         return self._summary_value
 
-    # ---- actions QML can call ----
+    @Property("QVariantList", constant=True)
+    def swatches(self):
+        return PALETTE
+
+    # ---- timer and launch actions ----
 
     @Slot(int)
     def openAccount(self, row):
@@ -129,7 +143,7 @@ class AccountModel(QAbstractListModel):
         subprocess.Popen([
             chrome,
             f"--profile-directory={account.get('profile', 'Default')}",
-            account.get("url", "https://claude.ai"),
+            account.get("url", DEFAULT_URL),
         ])
 
     @Slot(int)
@@ -163,7 +177,135 @@ class AccountModel(QAbstractListModel):
         self._set_timer(row, hit_at, ready_at)
         return ""
 
+    # ---- account management (the form) ----
+
+    @Slot(int, result="QVariantList")
+    def chromeProfiles(self, exclude_row):
+        used = {}
+        for i, account in enumerate(self._accounts):
+            if i != exclude_row:
+                used[account.get("profile")] = account.get("name", "another account")
+
+        result = []
+        for item in storage.chrome_profiles():
+            result.append({
+                "folder": item["folder"],
+                "title": item["title"],
+                "subtitle": item["subtitle"],
+                "usedBy": used.get(item["folder"], ""),
+            })
+        return result
+
+    @Slot(int, result="QVariantMap")
+    def accountInfo(self, row):
+        if not 0 <= row < len(self._accounts):
+            return {}
+        account = self._accounts[row]
+        return {
+            "name": account.get("name", ""),
+            "profile": account.get("profile", ""),
+            "url": account.get("url", DEFAULT_URL),
+            "color": account.get("color") or PALETTE[row % len(PALETTE)],
+        }
+
+    @Slot(result=str)
+    def nextColor(self):
+        used = {str(a.get("color", "")).lower() for a in self._accounts}
+        for color in PALETTE:
+            if color.lower() not in used:
+                return color
+        return PALETTE[len(self._accounts) % len(PALETTE)]
+
+    @Slot(str, str, str, str, result=str)
+    def addAccount(self, name, profile, url, color):
+        account, error = self._clean(name, profile, url, color, -1)
+        if error:
+            return error
+
+        row = len(self._accounts)
+        self.beginInsertRows(QModelIndex(), row, row)
+        self._accounts.append(account)
+        self.endInsertRows()
+        self._save_config()
+        self._refresh_summary()
+        return ""
+
+    @Slot(int, str, str, str, str, result=str)
+    def updateAccount(self, row, name, profile, url, color):
+        if not 0 <= row < len(self._accounts):
+            return "That account no longer exists"
+
+        account, error = self._clean(name, profile, url, color, row)
+        if error:
+            return error
+
+        old_profile = self._profile(row)
+        self._accounts[row] = account
+
+        if old_profile != account["profile"]:
+            entry = self._state.pop(old_profile, None)
+            if entry is not None:
+                self._state[account["profile"]] = entry
+            storage.write_json(storage.STATE_FILE, self._state)
+
+        index = self.index(row, 0)
+        self.dataChanged.emit(index, index, ALL_ROLES)
+        self._save_config()
+        self._refresh_summary()
+        return ""
+
+    @Slot(int)
+    def removeAccount(self, row):
+        if not 0 <= row < len(self._accounts):
+            return
+
+        profile = self._profile(row)
+        self.beginRemoveRows(QModelIndex(), row, row)
+        del self._accounts[row]
+        self.endRemoveRows()
+
+        if self._state.pop(profile, None) is not None:
+            storage.write_json(storage.STATE_FILE, self._state)
+        self._save_config()
+        self._refresh_summary()
+
     # ---- internals ----
+
+    def _clean(self, name, profile, url, color, ignore_row):
+        name = " ".join(name.split())
+        if not name:
+            return None, "Give it a name"
+        if len(name) > 24:
+            return None, "Name is too long (24 characters max)"
+
+        profile = profile.strip()
+        if not profile:
+            return None, "Pick a Chrome profile"
+        if (
+            not PROFILE_PATTERN.fullmatch(profile)
+            or ".." in profile
+            or profile.startswith("-")
+        ):
+            return None, "That profile name isn't valid"
+        for i, other in enumerate(self._accounts):
+            if i != ignore_row and other.get("profile") == profile:
+                return None, f"Already used by {other.get('name', 'another account')}"
+
+        url = url.strip() or DEFAULT_URL
+        if "://" not in url:
+            url = "https://" + url
+        parsed = urlparse(url)
+        if parsed.scheme != "https" or not parsed.netloc or " " in url:
+            return None, "Use a valid https:// link"
+
+        if not COLOR_PATTERN.fullmatch(color):
+            color = PALETTE[0]
+
+        return {"name": name, "profile": profile, "url": url, "color": color}, ""
+
+    def _save_config(self):
+        self._config["accounts"] = self._accounts
+        storage.write_json(storage.CONFIG_FILE, self._config)
 
     def _profile(self, row):
         return self._accounts[row].get("profile", "Default")
@@ -251,7 +393,7 @@ class UiSettings(QObject):
         try:
             x = int(data.get("x", 80))
             y = int(data.get("y", 120))
-        except (TypeError, ValueError):
+        except (AttributeError, TypeError, ValueError):
             x, y = 80, 120
 
         screens = QGuiApplication.primaryScreen().virtualGeometry()
@@ -260,7 +402,7 @@ class UiSettings(QObject):
 
         self._x = x
         self._y = y
-        self._collapsed = bool(data.get("collapsed", False))
+        self._collapsed = bool(data.get("collapsed", False)) if isinstance(data, dict) else False
 
     @Property(int, constant=True)
     def startX(self):

@@ -1,5 +1,6 @@
 import json
 import os
+import re
 import shutil
 import sys
 from pathlib import Path
@@ -39,7 +40,7 @@ def read_json(path, default):
     try:
         with open(path, "r", encoding="utf-8") as f:
             return json.load(f)
-    except (FileNotFoundError, json.JSONDecodeError):
+    except (OSError, json.JSONDecodeError):
         return default
 
 
@@ -64,3 +65,37 @@ def find_chrome(config):
         if path.exists():
             return str(path)
     return None
+
+
+def _profile_order(folder):
+    if folder == "Default":
+        return (0, 0, folder)
+    match = re.fullmatch(r"Profile (\d+)", folder)
+    if match:
+        return (1, int(match.group(1)), folder)
+    return (2, 0, folder)
+
+
+def chrome_profiles():
+    local = os.environ.get("LOCALAPPDATA")
+    if not local:
+        return []
+
+    data = read_json(Path(local) / "Google" / "Chrome" / "User Data" / "Local State", {})
+    section = data.get("profile", {}) if isinstance(data, dict) else {}
+    cache = section.get("info_cache", {}) if isinstance(section, dict) else {}
+
+    profiles = []
+    for folder, info in cache.items():
+        if not isinstance(info, dict):
+            continue
+        name = info.get("gaia_name") or info.get("name") or folder
+        email = info.get("user_name") or ""
+        if email:
+            title, subtitle = email, f"{name} · {folder}"
+        else:
+            title, subtitle = name, folder
+        profiles.append({"folder": folder, "title": title, "subtitle": subtitle})
+
+    profiles.sort(key=lambda p: _profile_order(p["folder"]))
+    return profiles
