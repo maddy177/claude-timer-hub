@@ -356,7 +356,6 @@ class AccountModel(QAbstractListModel):
             return True, 0, 1.0
         try:
             ready_at = datetime.fromisoformat(entry["ready_at"])
-            hit_at = datetime.fromisoformat(entry["hit_at"])
         except (KeyError, ValueError):
             return True, 0, 1.0
 
@@ -364,8 +363,11 @@ class AccountModel(QAbstractListModel):
         if remaining <= 0:
             return True, 0, 1.0
 
-        total = (ready_at - hit_at).total_seconds()
-        progress = 1 - remaining / total if total > 0 else 1.0
+        # The ring is measured against one fixed window (limit_hours), so the
+        # same time remaining always draws the same ring, however the timer
+        # was created or edited.
+        window = self._limit_hours * 3600
+        progress = 1 - remaining / window
         return False, remaining, max(0.0, min(1.0, progress))
 
     def _set_timer(self, row, hit_at, ready_at):

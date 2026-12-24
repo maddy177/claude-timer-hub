@@ -29,10 +29,10 @@ Window {
     width: collapsed ? 76 : 320
     height: Math.round((1 - formProgress) * (listTop + listHeight + 90)
                        + formProgress * formHeight)
-    visible: !startHidden
+    visibility: startMinimized ? Window.Minimized : Window.Windowed
     color: "transparent"
     title: "Claude Timer Hub"
-    flags: Qt.Tool | Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint
+    flags: Qt.Window | Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint
 
     Behavior on width {
         NumberAnimation { duration: 220; easing.type: Easing.OutCubic }
@@ -43,6 +43,12 @@ Window {
     }
     Behavior on formProgress {
         NumberAnimation { duration: 240; easing.type: Easing.OutCubic }
+    }
+
+    function savePlace() {
+        if (win.visibility === Window.Windowed) {
+            uiSettings.save(win.x, win.y, win.collapsed)
+        }
     }
 
     function firstFreeProfile() {
@@ -101,10 +107,14 @@ Window {
         settled = true
     }
 
+    onClosing: function(close) {
+        Qt.quit()
+    }
+
     Timer {
         id: saveTimer
         interval: 600
-        onTriggered: uiSettings.save(win.x, win.y, win.collapsed)
+        onTriggered: win.savePlace()
     }
     onXChanged: saveTimer.restart()
     onYChanged: saveTimer.restart()
@@ -113,7 +123,7 @@ Window {
     Connections {
         target: Qt.application
         function onAboutToQuit() {
-            uiSettings.save(win.x, win.y, win.collapsed)
+            win.savePlace()
         }
     }
 

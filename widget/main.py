@@ -15,7 +15,7 @@ from PySide6.QtCore import (
     Slot,
     qInstallMessageHandler,
 )
-from PySide6.QtGui import QFont, QImage
+from PySide6.QtGui import QFont, QIcon, QImage
 from PySide6.QtQml import QQmlApplicationEngine
 from PySide6.QtQuick import QQuickImageProvider
 from PySide6.QtWidgets import QApplication, QMessageBox, QSystemTrayIcon
@@ -38,6 +38,9 @@ user32 = ctypes.windll.user32
 user32.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
 user32.SetWindowDisplayAffinity.argtypes = [wintypes.HWND, wintypes.DWORD]
 user32.IsWindowVisible.argtypes = [wintypes.HWND]
+
+shell32 = ctypes.windll.shell32
+shell32.SetCurrentProcessExplicitAppUserModelID.argtypes = [wintypes.LPCWSTR]
 
 _log_file = None
 
@@ -177,6 +180,9 @@ class GlassWorker(threading.Thread):
 
 
 def main():
+    if not getattr(sys, "frozen", False):
+        shell32.SetCurrentProcessExplicitAppUserModelID("ClaudeTimerHub.Dev")
+
     app = QApplication(sys.argv)
     app.setApplicationName("Claude Timer Hub")
     app.setQuitOnLastWindowClosed(False)
@@ -186,6 +192,10 @@ def main():
 
     log_path = setup_logging()
 
+    icon_file = resource_path("icon.png")
+    if icon_file.exists():
+        app.setWindowIcon(QIcon(str(icon_file)))
+
     font = QFont()
     font.setFamilies(["Segoe UI Variable Text", "Segoe UI"])
     app.setFont(font)
@@ -194,7 +204,7 @@ def main():
     winstart.refresh_if_enabled()
 
     tray_available = QSystemTrayIcon.isSystemTrayAvailable()
-    start_hidden = "--minimized" in sys.argv and tray_available
+    start_minimized = "--minimized" in sys.argv
 
     engine = QQmlApplicationEngine()
     extra_qml = resource_path("qml")
@@ -216,7 +226,7 @@ def main():
     context.setContextProperty("accountModel", account_model)
     context.setContextProperty("uiSettings", ui_settings)
     context.setContextProperty("alertCenter", alert_center)
-    context.setContextProperty("startHidden", start_hidden)
+    context.setContextProperty("startMinimized", start_minimized)
 
     engine.load(QUrl.fromLocalFile(str(resource_path("Main.qml"))))
     engine.load(QUrl.fromLocalFile(str(resource_path("Alert.qml"))))

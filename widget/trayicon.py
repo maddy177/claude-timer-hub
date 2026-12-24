@@ -1,5 +1,5 @@
 from PySide6.QtCore import QObject, Qt
-from PySide6.QtGui import QAction, QColor, QIcon, QPainter, QPixmap
+from PySide6.QtGui import QAction, QColor, QIcon, QPainter, QPixmap, QWindow
 from PySide6.QtWidgets import QMenu, QSystemTrayIcon
 
 import winstart
@@ -35,7 +35,7 @@ class TrayIcon(QObject):
         self._tray.setToolTip("Claude Timer Hub")
 
         self._menu = QMenu()
-        self._toggle = QAction("Hide widget", self._menu)
+        self._toggle = QAction("Minimize widget", self._menu)
         self._test = QAction("Test alert", self._menu)
         self._autostart = QAction("Start with Windows", self._menu)
         self._autostart.setCheckable(True)
@@ -62,22 +62,28 @@ class TrayIcon(QObject):
     def hide(self):
         self._tray.hide()
 
+    def _is_shown(self):
+        return (
+            self._window.isVisible()
+            and self._window.visibility() != QWindow.Visibility.Minimized
+        )
+
     def show_widget(self):
-        self._window.show()
+        self._window.showNormal()
         self._window.raise_()
         self._window.requestActivate()
 
-    def hide_widget(self):
-        self._window.hide()
+    def minimize_widget(self):
+        self._window.showMinimized()
 
     def toggle_widget(self):
-        if self._window.isVisible():
-            self.hide_widget()
+        if self._is_shown():
+            self.minimize_widget()
         else:
             self.show_widget()
 
     def _refresh(self):
-        self._toggle.setText("Hide widget" if self._window.isVisible() else "Show widget")
+        self._toggle.setText("Minimize widget" if self._is_shown() else "Show widget")
         self._autostart.setChecked(winstart.is_enabled())
 
     def _on_autostart(self, checked):
