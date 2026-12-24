@@ -1,5 +1,4 @@
-pystray
-pillow
-pyinstaller
 PySide6
 mss
+pillow
+pyinstaller

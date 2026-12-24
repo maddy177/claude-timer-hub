@@ -1,9 +1,8 @@
 {
-  "chrome_path": "C:/Program Files/Google/Chrome/Application/chrome.exe",
+  "limit_hours": 5,
+  "snooze_minutes": 10,
   "accounts": [
-    { "name": "Account 1", "profile": "Default",   "url": "https://claude.ai" },
-    { "name": "Account 2", "profile": "Profile 1", "url": "https://claude.ai" },
-    { "name": "Account 3", "profile": "Profile 2", "url": "https://claude.ai" },
-    { "name": "Account 4", "profile": "Profile 3", "url": "https://claude.ai" }
+    { "name": "Account 1", "profile": "Default",   "url": "https://claude.ai", "color": "#FF8A65" },
+    { "name": "Account 2", "profile": "Profile 1", "url": "https://claude.ai", "color": "#4DD0C4" }
   ]
 }
