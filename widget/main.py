@@ -4,19 +4,29 @@ import sys
 import threading
 import time
 from ctypes import wintypes
-from pathlib import Path
 
 import mss
 from PIL import Image, ImageFilter
-from PySide6.QtCore import Property, QObject, QUrl, Signal, Slot
-from PySide6.QtGui import QFont, QGuiApplication, QImage
+from PySide6.QtCore import (
+    Property,
+    QObject,
+    QUrl,
+    Signal,
+    Slot,
+    qInstallMessageHandler,
+)
+from PySide6.QtGui import QFont, QImage
 from PySide6.QtQml import QQmlApplicationEngine
 from PySide6.QtQuick import QQuickImageProvider
+from PySide6.QtWidgets import QApplication, QMessageBox, QSystemTrayIcon
 
 import storage
+import winstart
 from account_model import AccountModel, UiSettings
-
-HERE = Path(__file__).resolve().parent
+from alerts import AlertCenter
+from resources import resource_path
+from single_instance import notify_running_instance, start_server
+from trayicon import TrayIcon
 
 BLUR_RADIUS = 3
 DOWNSCALE = 4
@@ -27,6 +37,30 @@ WDA_EXCLUDEFROMCAPTURE = 0x11
 user32 = ctypes.windll.user32
 user32.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
 user32.SetWindowDisplayAffinity.argtypes = [wintypes.HWND, wintypes.DWORD]
+user32.IsWindowVisible.argtypes = [wintypes.HWND]
+
+_log_file = None
+
+
+def setup_logging():
+    global _log_file
+    if not getattr(sys, "frozen", False):
+        return None
+
+    log_path = storage.DATA_DIR / "widget.log"
+    try:
+        _log_file = open(log_path, "w", encoding="utf-8", buffering=1)
+    except OSError:
+        return None
+
+    sys.stdout = _log_file
+    sys.stderr = _log_file
+
+    def handler(mode, context, message):
+        print(message, flush=True)
+
+    qInstallMessageHandler(handler)
+    return log_path
 
 
 class GlassProvider(QQuickImageProvider):
@@ -104,6 +138,8 @@ class GlassWorker(threading.Thread):
     def capture_once(self, sct):
         if self.bridge.pending:
             return
+        if not user32.IsWindowVisible(self.hwnd):
+            return
 
         rect = wintypes.RECT()
         if not user32.GetWindowRect(self.hwnd, ctypes.byref(rect)):
@@ -141,35 +177,70 @@ class GlassWorker(threading.Thread):
 
 
 def main():
-    app = QGuiApplication(sys.argv)
+    app = QApplication(sys.argv)
+    app.setApplicationName("Claude Timer Hub")
+    app.setQuitOnLastWindowClosed(False)
+
+    if notify_running_instance():
+        return
+
+    log_path = setup_logging()
 
     font = QFont()
     font.setFamilies(["Segoe UI Variable Text", "Segoe UI"])
     app.setFont(font)
 
     storage.migrate_legacy()
+    winstart.refresh_if_enabled()
+
+    tray_available = QSystemTrayIcon.isSystemTrayAvailable()
+    start_hidden = "--minimized" in sys.argv and tray_available
 
     engine = QQmlApplicationEngine()
+    extra_qml = resource_path("qml")
+    if extra_qml.is_dir():
+        engine.addImportPath(str(extra_qml))
+
     provider = GlassProvider()
     bridge = GlassBridge(provider)
     engine.addImageProvider("glass", provider)
-    engine.rootContext().setContextProperty("glassFeed", bridge)
 
     account_model = AccountModel()
     ui_settings = UiSettings()
-    engine.rootContext().setContextProperty("accountModel", account_model)
-    engine.rootContext().setContextProperty("uiSettings", ui_settings)
+    alert_center = AlertCenter(account_model)
+    account_model.accountReady.connect(alert_center.push)
+    account_model.timerChanged.connect(alert_center.on_timer_changed)
 
-    engine.load(QUrl.fromLocalFile(str(HERE / "Main.qml")))
+    context = engine.rootContext()
+    context.setContextProperty("glassFeed", bridge)
+    context.setContextProperty("accountModel", account_model)
+    context.setContextProperty("uiSettings", ui_settings)
+    context.setContextProperty("alertCenter", alert_center)
+    context.setContextProperty("startHidden", start_hidden)
+
+    engine.load(QUrl.fromLocalFile(str(resource_path("Main.qml"))))
+    engine.load(QUrl.fromLocalFile(str(resource_path("Alert.qml"))))
 
     roots = engine.rootObjects()
-    if not roots:
+    if len(roots) < 2:
+        if log_path is not None:
+            QMessageBox.critical(
+                None,
+                "Claude Timer Hub",
+                f"The widget couldn't start.\n\nDetails were written to:\n{log_path}",
+            )
         sys.exit(1)
+    main_window = roots[0]
+
+    tray = TrayIcon(app, main_window, alert_center)
+    if tray_available:
+        tray.show()
+    server = start_server(tray.show_widget)
 
     if os.environ.get("GLASS_OFF") == "1":
         print("Glass capture disabled (GLASS_OFF=1).")
     else:
-        hwnd = int(roots[0].winId())
+        hwnd = int(main_window.winId())
         if user32.SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE):
             worker = GlassWorker(hwnd, bridge)
             worker.start()
@@ -178,6 +249,7 @@ def main():
             print("Could not exclude the widget from screen capture (needs Windows 10 2004+).")
             print("Live glass is disabled to avoid a mirror effect.")
 
+    app.aboutToQuit.connect(tray.hide)
     sys.exit(app.exec())
 
 

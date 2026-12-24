@@ -1,9 +1,6 @@
 import re
 import subprocess
-import sys
-import winsound
 from datetime import datetime, timedelta
-from pathlib import Path
 from urllib.parse import urlparse
 
 from PySide6.QtCore import (
@@ -19,11 +16,7 @@ from PySide6.QtCore import (
 from PySide6.QtGui import QGuiApplication
 
 import storage
-
-ROOT = Path(__file__).resolve().parent.parent
-if str(ROOT) not in sys.path:
-    sys.path.append(str(ROOT))
-from timeparse import parse_ready_time  # noqa: E402
+from timeparse import parse_ready_time
 
 PALETTE = ["#FF8A65", "#4DD0C4", "#FFC857", "#8AB4FF", "#C792EA"]
 DEFAULT_URL = "https://claude.ai"
@@ -48,7 +41,7 @@ def _compact(seconds):
     return f"{minutes}m {secs:02d}s"
 
 
-def _initial(name):
+def initial_of(name):
     words = name.split()
     if not words:
         return "?"
@@ -57,8 +50,18 @@ def _initial(name):
     return words[0][0].upper()
 
 
+def _positive(value, default):
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return default
+    return number if number > 0 else default
+
+
 class AccountModel(QAbstractListModel):
     summaryChanged = Signal()
+    accountReady = Signal(str, str, str)
+    timerChanged = Signal(str)
 
     def __init__(self):
         super().__init__()
@@ -68,7 +71,8 @@ class AccountModel(QAbstractListModel):
         self._accounts = [a for a in self._config.get("accounts", []) if isinstance(a, dict)]
         for i, account in enumerate(self._accounts):
             account.setdefault("color", PALETTE[i % len(PALETTE)])
-        self._limit_hours = self._config.get("limit_hours", 5)
+        self._limit_hours = _positive(self._config.get("limit_hours"), 5)
+        self._snooze_minutes = _positive(self._config.get("snooze_minutes"), 10)
         self._state = storage.read_json(storage.STATE_FILE, {})
         self._summary_label = ""
         self._summary_value = ""
@@ -106,7 +110,7 @@ class AccountModel(QAbstractListModel):
         if role == NAME_ROLE:
             return name
         if role == INITIAL_ROLE:
-            return _initial(name)
+            return initial_of(name)
         if role == STATUS_ROLE:
             return "Ready" if ready else "Ready in " + _compact(remaining)
         if role == PROGRESS_ROLE:
@@ -128,6 +132,10 @@ class AccountModel(QAbstractListModel):
     @Property("QVariantList", constant=True)
     def swatches(self):
         return PALETTE
+
+    @Property(float, constant=True)
+    def snoozeMinutes(self):
+        return float(self._snooze_minutes)
 
     # ---- timer and launch actions ----
 
@@ -176,6 +184,27 @@ class AccountModel(QAbstractListModel):
                 pass
         self._set_timer(row, hit_at, ready_at)
         return ""
+
+    # ---- used by the alert card (plain Python calls, not QML) ----
+
+    def isReadyProfile(self, profile):
+        row = self._row_of(profile)
+        if row < 0:
+            return False
+        ready, _, _ = self._timing(self._entry(row))
+        return ready
+
+    def openProfile(self, profile):
+        row = self._row_of(profile)
+        if row >= 0:
+            self.openAccount(row)
+
+    def snoozeProfile(self, profile):
+        row = self._row_of(profile)
+        if row < 0:
+            return
+        now = datetime.now()
+        self._set_timer(row, now, now + timedelta(minutes=self._snooze_minutes))
 
     # ---- account management (the form) ----
 
@@ -247,6 +276,8 @@ class AccountModel(QAbstractListModel):
             if entry is not None:
                 self._state[account["profile"]] = entry
             storage.write_json(storage.STATE_FILE, self._state)
+            self.timerChanged.emit(old_profile)
+            self.timerChanged.emit(account["profile"])
 
         index = self.index(row, 0)
         self.dataChanged.emit(index, index, ALL_ROLES)
@@ -268,8 +299,15 @@ class AccountModel(QAbstractListModel):
             storage.write_json(storage.STATE_FILE, self._state)
         self._save_config()
         self._refresh_summary()
+        self.timerChanged.emit(profile)
 
     # ---- internals ----
+
+    def _row_of(self, profile):
+        for i, account in enumerate(self._accounts):
+            if account.get("profile") == profile:
+                return i
+        return -1
 
     def _clean(self, name, profile, url, color, ignore_row):
         name = " ".join(name.split())
@@ -343,6 +381,7 @@ class AccountModel(QAbstractListModel):
         index = self.index(row, 0)
         self.dataChanged.emit(index, index, [STATUS_ROLE, PROGRESS_ROLE, READY_ROLE])
         self._refresh_summary()
+        self.timerChanged.emit(self._profile(row))
 
     def _tick(self):
         if not self._accounts:
@@ -354,7 +393,7 @@ class AccountModel(QAbstractListModel):
         self._refresh_summary()
 
     def _check_ready(self):
-        changed = False
+        newly_ready = []
         for row in range(len(self._accounts)):
             entry = self._entry(row)
             if entry is None or entry.get("notified"):
@@ -362,10 +401,17 @@ class AccountModel(QAbstractListModel):
             ready, _, _ = self._timing(entry)
             if ready:
                 entry["notified"] = True
-                changed = True
-                winsound.MessageBeep()
-        if changed:
+                account = self._accounts[row]
+                newly_ready.append((
+                    account.get("name", account.get("profile", "Account")),
+                    self._profile(row),
+                    account.get("color") or PALETTE[row % len(PALETTE)],
+                ))
+
+        if newly_ready:
             storage.write_json(storage.STATE_FILE, self._state)
+            for name, profile, color in newly_ready:
+                self.accountReady.emit(name, profile, color)
 
     def _refresh_summary(self):
         waiting = []

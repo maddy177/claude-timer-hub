@@ -29,10 +29,10 @@ Window {
     width: collapsed ? 76 : 320
     height: Math.round((1 - formProgress) * (listTop + listHeight + 90)
                        + formProgress * formHeight)
-    visible: true
+    visible: !startHidden
     color: "transparent"
     title: "Claude Timer Hub"
-    flags: Qt.Window | Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint
+    flags: Qt.Tool | Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint
 
     Behavior on width {
         NumberAnimation { duration: 220; easing.type: Easing.OutCubic }

@@ -9,8 +9,11 @@ VALUE_NAME = "ClaudeTimerHub"
 def _command():
     if getattr(sys, "frozen", False):
         return f'"{sys.executable}" --minimized'
+
     pythonw = Path(sys.executable).with_name("pythonw.exe")
-    script = Path(__file__).resolve().parent / "app.py"
+    if not pythonw.exists():
+        pythonw = Path(sys.executable)
+    script = Path(__file__).resolve().parent / "main.py"
     return f'"{pythonw}" "{script}" --minimized'
 
 
@@ -34,3 +37,8 @@ def disable():
             winreg.DeleteValue(key, VALUE_NAME)
     except FileNotFoundError:
         pass
+
+
+def refresh_if_enabled():
+    if getattr(sys, "frozen", False) and is_enabled():
+        enable()
