@@ -15,7 +15,6 @@ Window {
     readonly property int formHeight: 72 + formCol.height + 24
 
     property int listHeight: shownRows * rowHeight + (shownRows - 1) * rowGap
-    property bool collapsed: uiSettings.startCollapsed
     property bool settled: false
 
     property bool formOpen: false
@@ -26,17 +25,14 @@ Window {
     property string formColor: "#FF8A65"
     property string formError: ""
 
-    width: collapsed ? 76 : 320
+    width: 320
     height: Math.round((1 - formProgress) * (listTop + listHeight + 90)
                        + formProgress * formHeight)
     visibility: startMinimized ? Window.Minimized : Window.Windowed
     color: "transparent"
     title: "Claude Timer Hub"
-    flags: Qt.Window | Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint
+    flags: Qt.Window | Qt.FramelessWindowHint
 
-    Behavior on width {
-        NumberAnimation { duration: 220; easing.type: Easing.OutCubic }
-    }
     Behavior on listHeight {
         enabled: win.settled
         NumberAnimation { duration: 220; easing.type: Easing.OutCubic }
@@ -47,8 +43,13 @@ Window {
 
     function savePlace() {
         if (win.visibility === Window.Windowed) {
-            uiSettings.save(win.x, win.y, win.collapsed)
+            uiSettings.save(win.x, win.y)
         }
+    }
+
+    function closeWindow() {
+        if (trayAvailable) win.hide()
+        else Qt.quit()
     }
 
     function firstFreeProfile() {
@@ -61,7 +62,6 @@ Window {
     function openForm(row) {
         formEditRow = row
         formError = ""
-        collapsed = false
         profileOptions = accountModel.chromeProfiles(row)
 
         if (row >= 0) {
@@ -108,7 +108,8 @@ Window {
     }
 
     onClosing: function(close) {
-        Qt.quit()
+        close.accepted = false
+        win.closeWindow()
     }
 
     Timer {
@@ -118,7 +119,6 @@ Window {
     }
     onXChanged: saveTimer.restart()
     onYChanged: saveTimer.restart()
-    onCollapsedChanged: saveTimer.restart()
 
     Connections {
         target: Qt.application
@@ -197,7 +197,6 @@ Window {
         property real progress: 0
         property color accent: "white"
         property bool ready: false
-        property bool collapsed: false
         property bool editing: false
         property bool menuOpen: false
         property bool confirmRemove: false
@@ -209,8 +208,7 @@ Window {
         readonly property int btnY: (height - btnSize) / 2
         readonly property real pillW: (width - 76) / 2
         readonly property real menuSplitX: 60 + pillW + 3
-        readonly property bool iconsShown: rowMouse.containsMouse && !collapsed
-                                           && !editing && !menuOpen
+        readonly property bool iconsShown: rowMouse.containsMouse && !editing && !menuOpen
         readonly property bool overEdit: iconsShown && rowMouse.mouseX >= editX
                                          && rowMouse.mouseX < editX + btnSize
         readonly property bool overLimit: iconsShown && rowMouse.mouseX >= limitX
@@ -257,10 +255,6 @@ Window {
             }
 
             onClicked: function(mouse) {
-                if (row.collapsed) {
-                    if (mouse.button === Qt.LeftButton) accountModel.openAccount(row.rowIndex)
-                    return
-                }
                 if (mouse.button === Qt.RightButton) {
                     row.menuOpen = !row.menuOpen
                     row.confirmRemove = false
@@ -338,7 +332,7 @@ Window {
             width: row.width - 136
             anchors.verticalCenter: parent.verticalCenter
             spacing: 2
-            opacity: (row.collapsed || row.menuOpen) ? 0 : 1
+            opacity: row.menuOpen ? 0 : 1
             visible: opacity > 0.01
             Behavior on opacity { NumberAnimation { duration: 120 } }
 
@@ -575,9 +569,6 @@ Window {
                     x: 22
                     y: 20
                     spacing: 2
-                    opacity: win.collapsed ? 0 : 1
-                    visible: opacity > 0.01
-                    Behavior on opacity { NumberAnimation { duration: 120 } }
 
                     Text {
                         text: accountModel.summaryLabel
@@ -595,23 +586,54 @@ Window {
                 }
 
                 Rectangle {
+                    x: parent.width - 94
+                    y: 28
+                    width: 32
+                    height: 32
+                    radius: 16
+                    color: uiSettings.desktop ? Qt.rgba(1, 1, 1, 0.24)
+                           : (pinHover.hovered ? Qt.rgba(1, 1, 1, 0.16) : Qt.rgba(1, 1, 1, 0.08))
+                    Behavior on color { ColorAnimation { duration: 150 } }
+
+                    HoverHandler { id: pinHover }
+                    TapHandler { onTapped: uiSettings.toggleDesktop() }
+
+                    ToolTip.visible: pinHover.hovered
+                    ToolTip.delay: 500
+                    ToolTip.text: uiSettings.desktop
+                                  ? "Stuck to desktop. Click to float on top"
+                                  : "Stick to desktop"
+
+                    Text {
+                        anchors.centerIn: parent
+                        text: uiSettings.desktop ? "\uE841" : "\uE718"
+                        color: "white"
+                        font.family: "Segoe Fluent Icons"
+                        font.pixelSize: 14
+                    }
+                }
+
+                Rectangle {
                     x: parent.width - 54
                     y: 28
                     width: 32
                     height: 32
                     radius: 16
-                    color: chevronHover.hovered ? Qt.rgba(1, 1, 1, 0.16) : Qt.rgba(1, 1, 1, 0.08)
+                    color: closeHover.hovered ? Qt.rgba(1, 0.35, 0.35, 0.40) : Qt.rgba(1, 1, 1, 0.08)
                     Behavior on color { ColorAnimation { duration: 150 } }
 
-                    HoverHandler { id: chevronHover }
-                    TapHandler { onTapped: win.collapsed = !win.collapsed }
+                    HoverHandler { id: closeHover }
+                    TapHandler { onTapped: win.closeWindow() }
+
+                    ToolTip.visible: closeHover.hovered
+                    ToolTip.delay: 500
+                    ToolTip.text: trayAvailable ? "Close (keeps running in the tray)" : "Quit"
 
                     Text {
                         anchors.centerIn: parent
-                        anchors.verticalCenterOffset: -1
-                        text: win.collapsed ? "\u203A" : "\u2039"
+                        text: "\u2715"
                         color: "white"
-                        font.pixelSize: 20
+                        font.pixelSize: 12
                     }
                 }
             }
@@ -644,7 +666,6 @@ Window {
                     progress: model.progress
                     accent: model.accent
                     ready: model.ready
-                    collapsed: win.collapsed
                 }
 
                 ScrollBar.vertical: ScrollBar {
@@ -668,7 +689,6 @@ Window {
                 text: "Add your first account below"
                 color: Qt.rgba(1, 1, 1, 0.5)
                 font.pixelSize: 13
-                opacity: win.collapsed ? 0 : 1
             }
 
             Rectangle {
@@ -720,9 +740,6 @@ Window {
                     color: Qt.rgba(1, 1, 1, 0.8)
                     font.pixelSize: 14
                     font.weight: Font.DemiBold
-                    opacity: win.collapsed ? 0 : 1
-                    visible: opacity > 0.01
-                    Behavior on opacity { NumberAnimation { duration: 120 } }
                 }
             }
         }

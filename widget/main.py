@@ -22,15 +22,18 @@ from PySide6.QtWidgets import QApplication, QMessageBox, QSystemTrayIcon
 
 import storage
 import winstart
-from account_model import AccountModel, UiSettings
+from account_model import AccountModel
 from alerts import AlertCenter
+from placement import Placement
 from resources import resource_path
 from single_instance import notify_running_instance, start_server
 from trayicon import TrayIcon
+from ui_settings import UiSettings
 
 BLUR_RADIUS = 3
 DOWNSCALE = 4
 FPS = 60
+SLOW_INTERVAL = 0.5
 PAD = 80
 WDA_EXCLUDEFROMCAPTURE = 0x11
 
@@ -124,11 +127,12 @@ class GlassWorker(threading.Thread):
         self.bridge = bridge
         self.stop_event = threading.Event()
         self.last_signature = None
+        self.slow = False
 
     def run(self):
-        interval = 1.0 / FPS
         with mss.MSS() as sct:
             while not self.stop_event.is_set():
+                interval = SLOW_INTERVAL if self.slow else 1.0 / FPS
                 started = time.perf_counter()
                 try:
                     self.capture_once(sct)
@@ -227,6 +231,7 @@ def main():
     context.setContextProperty("uiSettings", ui_settings)
     context.setContextProperty("alertCenter", alert_center)
     context.setContextProperty("startMinimized", start_minimized)
+    context.setContextProperty("trayAvailable", tray_available)
 
     engine.load(QUrl.fromLocalFile(str(resource_path("Main.qml"))))
     engine.load(QUrl.fromLocalFile(str(resource_path("Alert.qml"))))
@@ -242,7 +247,9 @@ def main():
         sys.exit(1)
     main_window = roots[0]
 
-    tray = TrayIcon(app, main_window, alert_center)
+    placement = Placement(main_window, ui_settings)
+
+    tray = TrayIcon(app, main_window, alert_center, ui_settings)
     if tray_available:
         tray.show()
     server = start_server(tray.show_widget)
@@ -253,6 +260,10 @@ def main():
         hwnd = int(main_window.winId())
         if user32.SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE):
             worker = GlassWorker(hwnd, bridge)
+            worker.slow = ui_settings.desktop
+            ui_settings.desktopChanged.connect(
+                lambda: setattr(worker, "slow", ui_settings.desktop)
+            )
             worker.start()
             app.aboutToQuit.connect(worker.stop_event.set)
         else:

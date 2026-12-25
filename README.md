@@ -1,7 +1,7 @@
 # Claude Timer Hub
 
-A small always-on-top glass widget for Windows that tracks when your Claude usage
-limits reset, across several accounts, and reminds you when each one is ready.
+A small glass widget for Windows that tracks when your Claude usage limits reset,
+across several accounts, and reminds you when each one is ready.
 
 I built it because I use several Claude accounts for different projects and kept
 forgetting when each one came back.
@@ -15,8 +15,13 @@ forgetting when each one came back.
   account is ready. Rings use one fixed window (the `limit_hours` setting), so equal time
   left always looks equal
 - A glass alert card slides in when an account is ready, with **Open**, **Snooze** and a repeating chime
-- Has a normal taskbar button you can pin. Minimize it to put it away; closing the window quits the app
-- A tray icon gives quick controls (minimize or restore, test alert, start with Windows, quit)
+- Two placement modes, switched with the pin button in the header (or the tray menu):
+  **always on top** (default) or **stick to desktop**, where the widget sits on the
+  desktop below all other windows
+- Has a normal taskbar button you can pin. The ✕ button closes the window but keeps the
+  app running in the tray so alerts still fire; bring it back from the tray icon or the
+  taskbar icon
+- Tray menu: hide or show, stick to desktop, test alert, start with Windows, quit
 - Can start with Windows (minimized), and only one copy can run
 - Live frosted-glass blur of whatever is behind the widget
 
@@ -61,7 +66,7 @@ Everything is stored locally in `%APPDATA%\ClaudeTimerHub`:
 |---|---|
 | `config.json` | Your accounts and settings (see `config.example.json`) |
 | `state.json` | Running timers |
-| `ui.json` | Widget position and collapsed state |
+| `ui.json` | Widget position and placement mode |
 | `widget.log` | Log of the packaged app, for troubleshooting |
 
 Nothing is sent anywhere. The only network activity is Chrome opening claude.ai.
@@ -72,6 +77,8 @@ Nothing is sent anywhere. The only network activity is Chrome opening claude.ai.
   is **hidden from screenshots and screen sharing** by design (its taskbar preview
   may look blank too).
   To take a screenshot, start it with `GLASS_OFF=1` (plain dark panel instead of live blur).
+- In **stick to desktop** mode the widget can't be minimized, it comes forward while you
+  use it, and it drops back when you click elsewhere.
 - Exclusive-fullscreen games can cover the widget and the alert card.
 - Only one copy can run at a time. If a packaged copy is already running, starting the
   source copy just brings the packaged one forward.

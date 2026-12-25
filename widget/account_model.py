@@ -7,13 +7,11 @@ from PySide6.QtCore import (
     Property,
     QAbstractListModel,
     QModelIndex,
-    QObject,
     Qt,
     QTimer,
     Signal,
     Slot,
 )
-from PySide6.QtGui import QGuiApplication
 
 import storage
 from timeparse import parse_ready_time
@@ -432,38 +430,3 @@ class AccountModel(QAbstractListModel):
         if (label, value) != (self._summary_label, self._summary_value):
             self._summary_label, self._summary_value = label, value
             self.summaryChanged.emit()
-
-
-class UiSettings(QObject):
-    def __init__(self):
-        super().__init__()
-        data = storage.read_json(storage.UI_FILE, {})
-        try:
-            x = int(data.get("x", 80))
-            y = int(data.get("y", 120))
-        except (AttributeError, TypeError, ValueError):
-            x, y = 80, 120
-
-        screens = QGuiApplication.primaryScreen().virtualGeometry()
-        if not screens.contains(x + 20, y + 20):
-            x, y = 80, 120
-
-        self._x = x
-        self._y = y
-        self._collapsed = bool(data.get("collapsed", False)) if isinstance(data, dict) else False
-
-    @Property(int, constant=True)
-    def startX(self):
-        return self._x
-
-    @Property(int, constant=True)
-    def startY(self):
-        return self._y
-
-    @Property(bool, constant=True)
-    def startCollapsed(self):
-        return self._collapsed
-
-    @Slot(int, int, bool)
-    def save(self, x, y, collapsed):
-        storage.write_json(storage.UI_FILE, {"x": x, "y": y, "collapsed": collapsed})

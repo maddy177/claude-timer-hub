@@ -25,23 +25,27 @@ def make_icon():
 
 
 class TrayIcon(QObject):
-    def __init__(self, app, window, alerts):
+    def __init__(self, app, window, alerts, settings):
         super().__init__()
         self._app = app
         self._window = window
         self._alerts = alerts
+        self._settings = settings
 
         self._tray = QSystemTrayIcon(make_icon())
         self._tray.setToolTip("Claude Timer Hub")
 
         self._menu = QMenu()
-        self._toggle = QAction("Minimize widget", self._menu)
+        self._toggle = QAction("Hide widget", self._menu)
+        self._desktop = QAction("Stick to desktop", self._menu)
+        self._desktop.setCheckable(True)
         self._test = QAction("Test alert", self._menu)
         self._autostart = QAction("Start with Windows", self._menu)
         self._autostart.setCheckable(True)
         self._quit = QAction("Quit", self._menu)
 
         self._menu.addAction(self._toggle)
+        self._menu.addAction(self._desktop)
         self._menu.addAction(self._test)
         self._menu.addSeparator()
         self._menu.addAction(self._autostart)
@@ -49,6 +53,7 @@ class TrayIcon(QObject):
         self._menu.addAction(self._quit)
 
         self._toggle.triggered.connect(lambda _checked=False: self.toggle_widget())
+        self._desktop.triggered.connect(lambda _checked=False: self._settings.toggleDesktop())
         self._test.triggered.connect(lambda _checked=False: self._alerts.test())
         self._autostart.triggered.connect(self._on_autostart)
         self._quit.triggered.connect(lambda _checked=False: self._app.quit())
@@ -73,17 +78,18 @@ class TrayIcon(QObject):
         self._window.raise_()
         self._window.requestActivate()
 
-    def minimize_widget(self):
-        self._window.showMinimized()
+    def hide_widget(self):
+        self._window.hide()
 
     def toggle_widget(self):
         if self._is_shown():
-            self.minimize_widget()
+            self.hide_widget()
         else:
             self.show_widget()
 
     def _refresh(self):
-        self._toggle.setText("Minimize widget" if self._is_shown() else "Show widget")
+        self._toggle.setText("Hide widget" if self._is_shown() else "Show widget")
+        self._desktop.setChecked(self._settings.desktop)
         self._autostart.setChecked(winstart.is_enabled())
 
     def _on_autostart(self, checked):
